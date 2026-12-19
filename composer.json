@@ -1,0 +1,35 @@
+{
+    "name": "paymos-labs/omeka-s-paymos",
+    "description": "Paymos Crypto Payments module for Omeka S 4.x: Hosted Checkout page block, zero-dependency signed Merchant API v1 client, and HMAC-verified webhook handler.",
+    "type": "omeka-s-module",
+    "license": "MIT",
+    "homepage": "https://paymos.io/docs/overview",
+    "authors": [
+        {
+            "name": "Alex Volkov",
+            "email": "alex@paymos.io",
+            "homepage": "https://paymos.io",
+            "role": "Maintainer"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/Paymos-labs/omeka-s-paymos/issues",
+        "source": "https://github.com/Paymos-labs/omeka-s-paymos",
+        "docs": "https://paymos.io/docs/overview",
+        "email": "support@paymos.io"
+    },
+    "require": {
+        "php": ">=8.1",
+        "ext-json": "*",
+        "ext-hash": "*"
+    },
+    "suggest": {
+        "ext-curl": "Recommended HTTPS transport for Paymos Merchant API v1 requests (native PHP stream fallback is built in).",
+        "ext-mbstring": "Recommended for multibyte string length handling."
+    },
+    "autoload": {
+        "psr-4": {
+            "PaymosPayments\\": "src/"
+        }
+    }
+}

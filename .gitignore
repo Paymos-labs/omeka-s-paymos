@@ -1,0 +1,7 @@
+/dist/
+/vendor/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.phpunit.result.cache

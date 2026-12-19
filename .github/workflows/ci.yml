@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ["8.1", "8.2", "8.3", "8.4"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: curl, hash, json, mbstring, zip
+
+      - name: Lint every PHP and PHTML file
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            php -d error_reporting=E_ALL -l "$file"
+          done < <(find . -type f \( -name '*.php' -o -name '*.phtml' \) -print0)
+
+      - name: Validate config/module.ini and composer.json
+        run: |
+          php -r '
+            $ini = parse_ini_file("config/module.ini", true, INI_SCANNER_TYPED);
+            if (!is_array($ini) || !isset($ini["info"]["name"], $ini["info"]["version"], $ini["info"]["omeka_version_constraint"])) {
+              fwrite(STDERR, "Invalid config/module.ini\n");
+              exit(1);
+            }
+            json_decode((string) file_get_contents("composer.json"), true, 16, JSON_THROW_ON_ERROR);
+            echo "Validated config/module.ini and composer.json cleanly.\n";
+          '
+
+      - name: Run standalone test suite and 20/20 conformance vectors
+        run: php -d error_reporting=E_ALL tests/run_tests.php
+
+      - name: Build and verify Omeka S release ZIP layout
+        run: |
+          php scripts/build_release_zip.php
+          php -r '
+            $ini = parse_ini_file("config/module.ini", true, INI_SCANNER_TYPED);
+            if (!is_array($ini) || !isset($ini["info"]["version"]) || !is_string($ini["info"]["version"])) {
+              fwrite(STDERR, "Missing version in config/module.ini\n");
+              exit(1);
+            }
+            $version = $ini["info"]["version"];
+            $zipPath = "dist/PaymosPayments-{$version}.zip";
+            $zip = new ZipArchive();
+            if ($zip->open($zipPath) !== true) {
+              fwrite(STDERR, "Failed to open {$zipPath}\n");
+              exit(1);
+            }
+            $required = [
+              "PaymosPayments/Module.php",
+              "PaymosPayments/config/module.ini",
+              "PaymosPayments/config/module.config.php",
+              "PaymosPayments/composer.json",
+              "PaymosPayments/LICENSE",
+              "PaymosPayments/README.md",
+              "PaymosPayments/SECURITY.md",
+              "PaymosPayments/CHANGELOG.md",
+              "PaymosPayments/asset/css/paymos-checkout.css",
+              "PaymosPayments/view/common/block-layout/paymos-checkout.phtml",
+              "PaymosPayments/view/common/block-layout/paymos-checkout-form.phtml",
+              "PaymosPayments/src/Paymos/Catalog.php",
+              "PaymosPayments/src/Paymos/Security.php",
+              "PaymosPayments/src/Paymos/Signer.php",
+              "PaymosPayments/src/Paymos/ProblemDetails.php",
+              "PaymosPayments/src/Paymos/ApiException.php",
+              "PaymosPayments/src/Paymos/Client.php",
+              "PaymosPayments/src/Paymos/WebhookVerifier.php",
+              "PaymosPayments/src/Paymos/FileDedupStore.php",
+              "PaymosPayments/src/Form/ConfigForm.php",
+              "PaymosPayments/src/Controller/WebhookController.php",
+              "PaymosPayments/src/Site/BlockLayout/PaymosCheckoutBlock.php",
+              "PaymosPayments/src/Service/PaymosClientFactory.php",
+              "PaymosPayments/src/Service/WebhookVerifierFactory.php",
+              "PaymosPayments/src/Service/WebhookControllerFactory.php",
+              "PaymosPayments/src/Service/ConfigFormFactory.php",
+              "PaymosPayments/src/Service/PaymosCheckoutBlockFactory.php",
+            ];
+            foreach ($required as $entry) {
+              if ($zip->locateName($entry) === false) {
+                fwrite(STDERR, "Missing required entry: {$entry}\n");
+                exit(1);
+              }
+            }
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+              $name = $zip->getNameIndex($i);
+              if (!str_starts_with($name, "PaymosPayments/")) {
+                fwrite(STDERR, "Unexpected top-level entry: {$name}\n");
+                exit(1);
+              }
+              if (preg_match("#^PaymosPayments/(tests|scripts|dist|\.github|\.git)(/|$)#", $name) === 1) {
+                fwrite(STDERR, "Excluded non-runtime file found in release zip: {$name}\n");
+                exit(1);
+              }
+            }
+            $iniRaw = $zip->getFromName("PaymosPayments/config/module.ini");
+            $zip->close();
+            $parsed = parse_ini_string((string) $iniRaw, true, INI_SCANNER_TYPED);
+            if (!is_array($parsed) || ($parsed["info"]["version"] ?? null) !== $version) {
+              fwrite(STDERR, "Failed to validate config/module.ini inside release ZIP.\n");
+              exit(1);
+            }
+            echo "Verified Omeka S release archive {$zipPath} cleanly.\n";
+          '

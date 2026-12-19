@@ -1,0 +1,132 @@
+<?php
+
+/**
+ * Admin site page block editor form partial for Paymos Hosted Checkout block.
+ *
+ * @var \Laminas\View\Renderer\PhpRenderer $this
+ * @var array<string, string> $data
+ * @var array<string, array{label:string, options:array<string, string>}> $currencyGroups
+ * @var string $defaultCurrency
+ * @var string $defaultLabel
+ */
+
+declare(strict_types=1);
+
+use PaymosPayments\Paymos\Security;
+
+$esc = static fn(string $value): string => Security::escapeHtml($value);
+$title = isset($data['title']) && is_string($data['title']) ? $data['title'] : '';
+$description = isset($data['description']) && is_string($data['description']) ? $data['description'] : '';
+$invoiceId = isset($data['invoice_id']) && is_string($data['invoice_id']) ? $data['invoice_id'] : '';
+$checkoutUrl = isset($data['checkout_url']) && is_string($data['checkout_url']) ? $data['checkout_url'] : '';
+$amount = isset($data['amount']) && is_string($data['amount']) ? $data['amount'] : '';
+$selectedCurrency = isset($data['currency']) && is_string($data['currency']) && $data['currency'] !== ''
+    ? strtoupper($data['currency'])
+    : ($defaultCurrency ?? 'USD');
+$buttonLabel = isset($data['button_label']) && is_string($data['button_label'])
+    ? $data['button_label']
+    : ($defaultLabel ?? 'Pay with Paymos');
+?>
+<div class="paymos-block-form">
+    <div class="field">
+        <div class="field-meta">
+            <label>Card Title (optional)</label>
+        </div>
+        <div class="inputs">
+            <input type="text"
+                   name="o:block[__blockIndex__][o:data][title]"
+                   maxlength="120"
+                   value="<?php echo $esc($title); ?>"
+                   placeholder="Support the Digital Archive">
+        </div>
+    </div>
+
+    <div class="field">
+        <div class="field-meta">
+            <label>Description (optional)</label>
+        </div>
+        <div class="inputs">
+            <textarea name="o:block[__blockIndex__][o:data][description]"
+                      rows="2"
+                      maxlength="500"
+                      placeholder="Pay with USDT, USDC, USD1, DAI, or gold-backed XAUT."><?php echo $esc($description); ?></textarea>
+        </div>
+    </div>
+
+    <div class="field">
+        <div class="field-meta">
+            <label>Paymos Invoice ID</label>
+            <div class="field-description">Builds https://checkout.paymos.io/invoice/{id} automatically when Hosted Checkout URL is left blank.</div>
+        </div>
+        <div class="inputs">
+            <input type="text"
+                   name="o:block[__blockIndex__][o:data][invoice_id]"
+                   maxlength="128"
+                   autocomplete="off"
+                   spellcheck="false"
+                   value="<?php echo $esc($invoiceId); ?>"
+                   placeholder="inv_...">
+        </div>
+    </div>
+
+    <div class="field">
+        <div class="field-meta">
+            <label>Paymos Hosted Checkout URL (optional override)</label>
+            <div class="field-description">Strictly allowlisted: https://checkout.paymos.io/invoice/{id} or https://pay.paymos.io/i/{id}.</div>
+        </div>
+        <div class="inputs">
+            <input type="url"
+                   name="o:block[__blockIndex__][o:data][checkout_url]"
+                   maxlength="256"
+                   autocomplete="off"
+                   spellcheck="false"
+                   value="<?php echo $esc($checkoutUrl); ?>"
+                   placeholder="https://checkout.paymos.io/invoice/inv_...">
+        </div>
+    </div>
+
+    <div class="field">
+        <div class="field-meta">
+            <label>Display Amount (optional)</label>
+        </div>
+        <div class="inputs">
+            <input type="text"
+                   name="o:block[__blockIndex__][o:data][amount]"
+                   autocomplete="off"
+                   value="<?php echo $esc($amount); ?>"
+                   placeholder="25.00">
+        </div>
+    </div>
+
+    <div class="field">
+        <div class="field-meta">
+            <label>Display Currency</label>
+        </div>
+        <div class="inputs">
+            <select name="o:block[__blockIndex__][o:data][currency]">
+                <?php foreach (($currencyGroups ?? []) as $group): ?>
+                    <optgroup label="<?php echo $esc((string) ($group['label'] ?? '')); ?>">
+                        <?php foreach (($group['options'] ?? []) as $code => $label): ?>
+                            <option value="<?php echo $esc((string) $code); ?>"<?php echo strtoupper((string) $code) === $selectedCurrency ? ' selected' : ''; ?>>
+                                <?php echo $esc((string) $label); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </optgroup>
+                <?php endforeach; ?>
+            </select>
+        </div>
+    </div>
+
+    <div class="field">
+        <div class="field-meta">
+            <label>Checkout Button Label</label>
+        </div>
+        <div class="inputs">
+            <input type="text"
+                   name="o:block[__blockIndex__][o:data][button_label]"
+                   maxlength="80"
+                   value="<?php echo $esc($buttonLabel); ?>"
+                   placeholder="Pay with Paymos">
+        </div>
+    </div>
+</div>

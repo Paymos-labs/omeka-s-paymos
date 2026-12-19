@@ -1,0 +1,52 @@
+<?php
+
+/**
+ * Public site view partial for Paymos Hosted Checkout block.
+ *
+ * @var \Laminas\View\Renderer\PhpRenderer $this
+ * @var string $checkoutUrl
+ * @var string $title
+ * @var string $description
+ * @var string $amount
+ * @var string $currency
+ * @var string $buttonLabel
+ */
+
+declare(strict_types=1);
+
+use PaymosPayments\Paymos\Security;
+
+if (!isset($checkoutUrl) || !is_string($checkoutUrl) || !Security::isSafeCheckoutUrl($checkoutUrl)) {
+    return;
+}
+
+$escapeHtml = static fn(string $value): string => Security::escapeHtml($value);
+$safeUrl = $escapeHtml($checkoutUrl);
+$safeTitle = isset($title) && is_string($title) ? $escapeHtml($title) : '';
+$safeDescription = isset($description) && is_string($description) ? $escapeHtml($description) : '';
+$safeAmount = isset($amount) && is_string($amount) ? $escapeHtml($amount) : '';
+$safeCurrency = isset($currency) && is_string($currency) ? $escapeHtml($currency) : '';
+$safeLabel = isset($buttonLabel) && is_string($buttonLabel) && trim($buttonLabel) !== ''
+    ? $escapeHtml($buttonLabel)
+    : 'Pay with Paymos';
+?>
+<div class="paymos-checkout-block" data-paymos-block="checkout">
+    <?php if ($safeTitle !== ''): ?>
+        <h3 class="paymos-checkout-block__title"><?php echo $safeTitle; ?></h3>
+    <?php endif; ?>
+    <?php if ($safeDescription !== ''): ?>
+        <p class="paymos-checkout-block__description"><?php echo $safeDescription; ?></p>
+    <?php endif; ?>
+    <?php if ($safeAmount !== '' && $safeCurrency !== ''): ?>
+        <p class="paymos-checkout-block__amount">
+            <span class="paymos-checkout-block__amount-value"><?php echo $safeAmount; ?></span>
+            <span class="paymos-checkout-block__amount-currency"><?php echo $safeCurrency; ?></span>
+        </p>
+    <?php endif; ?>
+    <div class="paymos-checkout-block__actions">
+        <a href="<?php echo $safeUrl; ?>"
+           class="paymos-checkout-block__button"
+           target="_blank"
+           rel="noopener noreferrer"><?php echo $safeLabel; ?></a>
+    </div>
+</div>

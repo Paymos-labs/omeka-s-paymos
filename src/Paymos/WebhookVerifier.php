@@ -45,15 +45,18 @@ final class WebhookVerifier
     private string $primarySecret;
     private ?string $previousSecret;
     private int $toleranceSeconds;
+    private string $apiKey;
 
     public function __construct(
         string $primarySecret = '',
         ?string $previousSecret = null,
-        int $toleranceSeconds = self::DEFAULT_TOLERANCE_SECONDS
+        int $toleranceSeconds = self::DEFAULT_TOLERANCE_SECONDS,
+        string $apiKey = ''
     ) {
         $this->primarySecret = $primarySecret;
         $this->previousSecret = ($previousSecret !== null && $previousSecret !== '') ? $previousSecret : null;
         $this->toleranceSeconds = $toleranceSeconds;
+        $this->apiKey = trim($apiKey);
     }
 
     public function getToleranceSeconds(): int
@@ -64,6 +67,49 @@ final class WebhookVerifier
     public function hasPrimarySecret(): bool
     {
         return $this->primarySecret !== '';
+    }
+
+    public function getApiKey(): string
+    {
+        return $this->apiKey;
+    }
+
+    /**
+     * Infer expected is_test flag from a Paymos API key prefix (pk_live_/rk_live_ -> false, pk_test_/rk_test_ -> true).
+     */
+    public static function inferApiKeyIsTest(?string $apiKey): ?bool
+    {
+        if (!is_string($apiKey)) {
+            return null;
+        }
+        $trimmed = trim($apiKey);
+        if (str_starts_with($trimmed, 'pk_live_') || str_starts_with($trimmed, 'rk_live_')) {
+            return false;
+        }
+        if (str_starts_with($trimmed, 'pk_test_') || str_starts_with($trimmed, 'rk_test_')) {
+            return true;
+        }
+
+        return null;
+    }
+
+    /**
+     * Infer expected is_test flag from an explicit webhook signing secret prefix (whsec_live_ -> false, whsec_test_ -> true).
+     */
+    public static function inferWebhookSecretIsTest(?string $secret): ?bool
+    {
+        if (!is_string($secret)) {
+            return null;
+        }
+        $trimmed = trim($secret);
+        if (str_starts_with($trimmed, 'whsec_live_')) {
+            return false;
+        }
+        if (str_starts_with($trimmed, 'whsec_test_')) {
+            return true;
+        }
+
+        return null;
     }
 
     /**
@@ -103,6 +149,89 @@ final class WebhookVerifier
             $now,
             $allowedVersions
         );
+    }
+
+    /**
+     * Verify signature and decode the webhook event envelope, also returning matched signing secret(s)
+     * so WebhookController can enforce environment parity before dedup acquisition and event dispatch.
+     *
+     * @param list<int> $allowedVersions
+     * @return array{event:array<string, mixed>, matched_secrets:list<string>}
+     * @throws RuntimeException Code 401 on signature failure, 400 on envelope/JSON failure.
+     */
+    public function verifyAndDecodePayloadWithMatchedSecrets(
+        string $rawBody,
+        string $signatureHeader,
+        ?int $now = null,
+        array $allowedVersions = [1, 2]
+    ): array {
+        return self::verifyAndDecodeWithMatchedSecrets(
+            $rawBody,
+            $signatureHeader,
+            $this->primarySecret,
+            $this->previousSecret,
+            $this->toleranceSeconds,
+            $now,
+            $allowedVersions
+        );
+    }
+
+    /**
+     * Enforce fail-closed environment parity across configured API key, matched webhook secret
+     * prefix (whsec_live_ / whsec_test_), and strict boolean data.is_test.
+     *
+     * @param array<string, mixed> $event
+     * @param list<string>         $matchedSecrets
+     * @throws RuntimeException Code 403 on environment mismatch or conflicting credentials.
+     */
+    public function assertEnvironmentParity(
+        array $event,
+        array $matchedSecrets = [],
+        ?string $apiKey = null
+    ): void {
+        /** @var list<bool> $expectations */
+        $expectations = [];
+
+        foreach ([$this->apiKey, $apiKey] as $candidateKey) {
+            $inferred = self::inferApiKeyIsTest($candidateKey);
+            if ($inferred !== null) {
+                $expectations[] = $inferred;
+            }
+        }
+
+        foreach ($matchedSecrets as $secret) {
+            $inferred = self::inferWebhookSecretIsTest($secret);
+            if ($inferred !== null) {
+                $expectations[] = $inferred;
+            }
+        }
+
+        if ($expectations === []) {
+            return;
+        }
+
+        $expectedIsTest = $expectations[0];
+        foreach ($expectations as $item) {
+            if ($item !== $expectedIsTest) {
+                throw new RuntimeException(
+                    'Webhook environment does not match configured Paymos environment.',
+                    403
+                );
+            }
+        }
+
+        $data = $event['data'] ?? null;
+        if (
+            !is_array($data)
+            || !array_key_exists('is_test', $data)
+            || !is_bool($data['is_test'])
+            || $data['is_test'] !== $expectedIsTest
+        ) {
+            throw new RuntimeException(
+                'Webhook payload environment does not match configured Paymos environment.',
+                403
+            );
+        }
     }
 
     /**
@@ -257,22 +386,43 @@ final class WebhookVerifier
         int $toleranceSeconds = self::DEFAULT_TOLERANCE_SECONDS,
         ?int $now = null
     ): bool {
+        return self::verifyInternal(
+            $rawBody,
+            $signatureHeader,
+            $secret,
+            $previousSecret,
+            $toleranceSeconds,
+            $now
+        ) !== null;
+    }
+
+    /**
+     * @return list<string>|null Matched signing secret(s) on success, or null on verification failure.
+     */
+    private static function verifyInternal(
+        string $rawBody,
+        string $signatureHeader,
+        string $secret,
+        ?string $previousSecret = null,
+        int $toleranceSeconds = self::DEFAULT_TOLERANCE_SECONDS,
+        ?int $now = null
+    ): ?array {
         if ($toleranceSeconds <= 0 || $toleranceSeconds > self::MAX_TOLERANCE_SECONDS) {
-            return false;
+            return null;
         }
 
         $currentTime = $now ?? time();
         if ($currentTime <= 0) {
-            return false;
+            return null;
         }
 
         if (strlen($rawBody) > self::MAX_BODY_BYTES || preg_match('//u', $rawBody) !== 1) {
-            return false;
+            return null;
         }
 
         $parsed = self::parseHeader($signatureHeader);
         if ($parsed === null) {
-            return false;
+            return null;
         }
 
         $secrets = self::collectActiveSecrets($secret, $previousSecret);
@@ -285,16 +435,26 @@ final class WebhookVerifier
         $signedPayload = $timestamp . '.' . $rawBody;
 
         $matched = 0;
+        $matchedSecrets = [];
         foreach ($evalSecrets as $activeSecret) {
             $expected = hash_hmac('sha256', $signedPayload, $activeSecret);
+            $secretMatched = false;
             foreach ($signatures as $candidate) {
                 if (hash_equals($expected, $candidate)) {
                     $matched |= 1;
+                    $secretMatched = true;
                 }
+            }
+            if ($secretMatched && $hasConfiguredSecrets) {
+                $matchedSecrets[] = $activeSecret;
             }
         }
 
-        return $hasConfiguredSecrets && $withinWindow && ($matched === 1);
+        if (!$hasConfiguredSecrets || !$withinWindow || $matched !== 1) {
+            return null;
+        }
+
+        return $matchedSecrets;
     }
 
     /**
@@ -314,7 +474,43 @@ final class WebhookVerifier
         ?int $now = null,
         array $allowedVersions = [1, 2]
     ): array {
-        if (!self::verify($rawBody, $signatureHeader, $secret, $previousSecret, $toleranceSeconds, $now)) {
+        return self::verifyAndDecodeWithMatchedSecrets(
+            $rawBody,
+            $signatureHeader,
+            $secret,
+            $previousSecret,
+            $toleranceSeconds,
+            $now,
+            $allowedVersions
+        )['event'];
+    }
+
+    /**
+     * Verify signature against exact raw UTF-8 bytes FIRST, then decode and validate
+     * the canonical Paymos webhook event envelope, also returning matched signing secret(s).
+     *
+     * @param list<int> $allowedVersions
+     * @return array{event:array<string, mixed>, matched_secrets:list<string>}
+     * @throws RuntimeException Code 401 on signature failure, 400 on envelope/JSON failure.
+     */
+    public static function verifyAndDecodeWithMatchedSecrets(
+        string $rawBody,
+        string $signatureHeader,
+        string $secret,
+        ?string $previousSecret = null,
+        int $toleranceSeconds = self::DEFAULT_TOLERANCE_SECONDS,
+        ?int $now = null,
+        array $allowedVersions = [1, 2]
+    ): array {
+        $matchedSecrets = self::verifyInternal(
+            $rawBody,
+            $signatureHeader,
+            $secret,
+            $previousSecret,
+            $toleranceSeconds,
+            $now
+        );
+        if ($matchedSecrets === null) {
             throw new RuntimeException('Webhook signature verification failed.', 401);
         }
 
@@ -361,7 +557,10 @@ final class WebhookVerifier
             throw new RuntimeException('Webhook payload requires an object data field.', 400);
         }
 
-        return $decoded;
+        return [
+            'event'           => $decoded,
+            'matched_secrets' => $matchedSecrets,
+        ];
     }
 
     /**

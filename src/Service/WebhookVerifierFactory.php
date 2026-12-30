@@ -29,6 +29,7 @@ class WebhookVerifierFactory implements FactoryInterface
 
         $primarySecret = trim((string) $settings->get(Module::SETTING_WEBHOOK_SECRET, ''));
         $previousSecret = trim((string) $settings->get(Module::SETTING_PREVIOUS_WEBHOOK_SECRET, ''));
+        $apiKey = trim((string) $settings->get(Module::SETTING_API_KEY, ''));
         $rawTolerance = $settings->get(Module::SETTING_WEBHOOK_TOLERANCE, WebhookVerifier::DEFAULT_TOLERANCE_SECONDS);
 
         $tolerance = filter_var(
@@ -40,7 +41,8 @@ class WebhookVerifierFactory implements FactoryInterface
         return new WebhookVerifier(
             $primarySecret,
             $previousSecret !== '' ? $previousSecret : null,
-            is_int($tolerance) ? $tolerance : WebhookVerifier::DEFAULT_TOLERANCE_SECONDS
+            is_int($tolerance) ? $tolerance : WebhookVerifier::DEFAULT_TOLERANCE_SECONDS,
+            $apiKey
         );
     }
 }

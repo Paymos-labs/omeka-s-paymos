@@ -1281,6 +1281,7 @@ runTest('h1_h2_l2_omeka_module_csrf_initializer_messenger_and_factories', static
     $verifierFactory = new WebhookVerifierFactory();
     $verifier = $verifierFactory($container, WebhookVerifier::class);
     assertTrue($verifier->hasPrimarySecret() && $verifier->getToleranceSeconds() === 600, 'WebhookVerifierFactory builds configured verifier');
+    assertSame('pk_test_updated', $verifier->getApiKey(), 'WebhookVerifierFactory wires api_key setting');
     $container->set(WebhookVerifier::class, $verifier);
 
     $controllerFactory = new WebhookControllerFactory();
@@ -1530,6 +1531,117 @@ runTest('l4_ci_workflow_lints_phtml_and_dynamic_version', static function (): vo
     assertTrue(str_contains($ci, "*.phtml"), 'L-4 CI workflow lints .phtml view templates');
     assertTrue(str_contains($ci, 'PaymosPayments-{$version}.zip'), 'L-4 CI workflow reads version dynamically from module.ini');
     assertFalse(str_contains($ci, 'dist/PaymosPayments-1.0.0.zip'), 'L-4 CI workflow does not hardcode 1.0.0 archive filename');
+});
+
+// =============================================================================
+// 12. R10-A4-07 / PC-07 Webhook Environment Parity (403 never swallowed as 400)
+// =============================================================================
+
+runTest('r10_a4_07_webhook_environment_parity_before_dedup_and_events', static function (): void {
+    $dedupDir = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'paymos-omeka-env-' . bin2hex(random_bytes(6));
+    $dedupFile = $dedupDir . DIRECTORY_SEPARATOR . 'webhook-dedup.json';
+    try {
+        FileDedupStore::ensurePrivateDirectory($dedupDir);
+        $now = 1700000000;
+        $dedup = new FileDedupStore($dedupFile, 86400, 1000);
+        $shared = new SharedEventManager();
+        $em = new EventManager($shared);
+
+        $received = [];
+        $shared->attach('PaymosPayments', 'paymos.webhook', static function (Event $e) use (&$received): void {
+            $received[] = $e->getParam('event_id');
+        });
+
+        $verifier = new WebhookVerifier('whsec_live_omeka_primary', 'whsec_test_omeka_conflict', 300, 'pk_live_omeka_key');
+        $controller = new WebhookController($verifier, $dedup, static fn(): int => $now, 'pk_live_omeka_key');
+        $controller->setEventManager($em);
+
+        // 1. Live controller rejects sandbox, missing, null, string, and int data.is_test with 403 environment_mismatch (NEVER 400!)
+        $badPayloads = [
+            'sandbox_bool' => '{"event_id":"evt_oenv_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_1","is_test":true}}',
+            'missing_flag' => '{"event_id":"evt_oenv_2","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_2"}}',
+            'null_flag'    => '{"event_id":"evt_oenv_3","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_3","is_test":null}}',
+            'string_flag'  => '{"event_id":"evt_oenv_4","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_4","is_test":"false"}}',
+            'int_flag'     => '{"event_id":"evt_oenv_5","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_5","is_test":0}}',
+        ];
+
+        foreach ($badPayloads as $case => $body) {
+            $res = $controller->processRequest('POST', $body, [
+                'Content-Type'        => 'application/json',
+                'X-Webhook-Signature' => WebhookVerifier::sign($body, 'whsec_live_omeka_primary', $now),
+            ], $now);
+            assertSame(403, $res['status'], "Omeka S {$case} must return HTTP 403 (not 400)");
+            assertSame(ProblemDetails::CONTENT_TYPE, $res['headers']['Content-Type'], "Omeka S {$case} problem+json");
+            assertSame('nosniff', $res['headers']['X-Content-Type-Options'], "Omeka S {$case} nosniff");
+            assertSame('no-store', $res['headers']['Cache-Control'], "Omeka S {$case} no-store");
+            $problem = json_decode($res['body'], true, 16, JSON_THROW_ON_ERROR);
+            assertSame('environment_mismatch', $problem['code'] ?? null, "Omeka S {$case} code=environment_mismatch");
+        }
+
+        // 2. Conflicting matched whsec_test_* secret against pk_live_* fails closed with 403 even with is_test=false
+        $liveBody = '{"event_id":"evt_oenv_6","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_6","is_test":false}}';
+        $conflictRes = $controller->processRequest('POST', $liveBody, [
+            'Content-Type'        => 'application/json',
+            'X-Webhook-Signature' => WebhookVerifier::sign($liveBody, 'whsec_test_omeka_conflict', $now),
+        ], $now);
+        assertSame(403, $conflictRes['status'], 'conflicting whsec_test_* returns 403');
+        $conflictProblem = json_decode($conflictRes['body'], true, 16, JSON_THROW_ON_ERROR);
+        assertSame('environment_mismatch', $conflictProblem['code'] ?? null, 'conflicting secret returns environment_mismatch');
+        assertSame(0, count($received), 'no event dispatched on rejected webhooks');
+        assertFalse($dedup->has('evt_oenv_6', $now), 'dedup NOT acquired on rejected webhook');
+
+        // 3. Matching live delivery (pk_live_* + whsec_live_* + is_test=false) succeeds -> 200
+        $okRes = $controller->processRequest('POST', $liveBody, [
+            'Content-Type'        => 'application/json',
+            'X-Webhook-Signature' => WebhookVerifier::sign($liveBody, 'whsec_live_omeka_primary', $now),
+        ], $now);
+        assertSame(200, $okRes['status'], 'matching live webhook returns 200');
+        assertSame(['evt_oenv_6'], $received, 'matching live webhook dispatches event');
+        assertTrue($dedup->has('evt_oenv_6', $now), 'matching live webhook recorded in dedup store');
+
+        // 4. Factory wiring end-to-end (WebhookVerifierFactory + WebhookControllerFactory wire SETTING_API_KEY)
+        $settings = new InMemoryOmekaSettings();
+        $settings->set(Module::SETTING_API_KEY, 'pk_test_factory_key');
+        $settings->set(Module::SETTING_WEBHOOK_SECRET, 'whsec_test_factory_secret');
+        $settings->set(Module::SETTING_WEBHOOK_TOLERANCE, 300);
+        $settings->set(Module::SETTING_DEDUP_TTL, 3600);
+        $factoryContainer = new InMemoryServiceLocator([
+            'Omeka\Settings' => $settings,
+            'EventManager'   => $em,
+            'Config'         => [
+                'paymos_payments' => [
+                    'config' => [
+                        'paymos_payments_dedup_file_path' => $dedupDir . DIRECTORY_SEPARATOR . 'factory-dedup.json',
+                    ],
+                ],
+            ],
+        ]);
+        $factoryVerifier = (new WebhookVerifierFactory())($factoryContainer, WebhookVerifier::class);
+        $factoryContainer->set(WebhookVerifier::class, $factoryVerifier);
+        $factoryCtrl = (new WebhookControllerFactory())($factoryContainer, WebhookController::class);
+
+        $liveToSandboxRes = $factoryCtrl->processRequest('POST', $liveBody, [
+            'Content-Type'        => 'application/json',
+            'X-Webhook-Signature' => WebhookVerifier::sign($liveBody, 'whsec_test_factory_secret', $now),
+        ], $now);
+        assertSame(403, $liveToSandboxRes['status'], 'factory-wired sandbox controller rejects is_test=false with 403');
+
+        $sandboxBody = '{"event_id":"evt_oenv_7","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_7","is_test":true}}';
+        $sandboxOkRes = $factoryCtrl->processRequest('POST', $sandboxBody, [
+            'Content-Type'        => 'application/json',
+            'X-Webhook-Signature' => WebhookVerifier::sign($sandboxBody, 'whsec_test_factory_secret', $now),
+        ], $now);
+        assertSame(200, $sandboxOkRes['status'], 'factory-wired sandbox controller accepts is_test=true with 200');
+    } finally {
+        foreach ([$dedupFile, $dedupDir . DIRECTORY_SEPARATOR . 'factory-dedup.json'] as $f) {
+            if (is_file($f)) {
+                @unlink($f);
+            }
+        }
+        if (is_dir($dedupDir)) {
+            @rmdir($dedupDir);
+        }
+    }
 });
 
 echo "\nSummary: {$passed} passed, {$failed} failed (PHP " . PHP_VERSION . ")\n";

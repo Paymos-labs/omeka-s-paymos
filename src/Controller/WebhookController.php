@@ -46,6 +46,7 @@ class WebhookController extends AbstractActionController
 
     private WebhookVerifier $verifier;
     private FileDedupStore $dedupStore;
+    private string $apiKey;
 
     /** @var callable(): int */
     private $clock;
@@ -56,11 +57,13 @@ class WebhookController extends AbstractActionController
     public function __construct(
         WebhookVerifier $verifier,
         FileDedupStore $dedupStore,
-        ?callable $clock = null
+        ?callable $clock = null,
+        string $apiKey = ''
     ) {
         $this->verifier = $verifier;
         $this->dedupStore = $dedupStore;
         $this->clock = $clock ?? static fn(): int => time();
+        $this->apiKey = trim($apiKey);
     }
 
     /**
@@ -196,7 +199,9 @@ class WebhookController extends AbstractActionController
         $effectiveNow = $now ?? ($this->clock)();
 
         try {
-            $event = $this->verifier->verifyAndDecodePayload($rawBody, $signatureHeader, $effectiveNow);
+            $verified = $this->verifier->verifyAndDecodePayloadWithMatchedSecrets($rawBody, $signatureHeader, $effectiveNow);
+            $event = $verified['event'];
+            $this->verifier->assertEnvironmentParity($event, $verified['matched_secrets'], $this->apiKey);
         } catch (\Throwable $e) {
             if ($e->getCode() === 401) {
                 $problem = ProblemDetails::create(
@@ -204,6 +209,13 @@ class WebhookController extends AbstractActionController
                     'invalid_signature',
                     'Webhook signature verification failed.',
                     'Unauthorized'
+                );
+            } elseif ($e->getCode() === 403) {
+                $problem = ProblemDetails::create(
+                    403,
+                    'environment_mismatch',
+                    'Webhook payload environment does not match configured Paymos environment.',
+                    'Forbidden'
                 );
             } else {
                 $problem = ProblemDetails::create(

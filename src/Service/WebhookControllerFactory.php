@@ -64,7 +64,8 @@ class WebhookControllerFactory implements FactoryInterface
             $maxEntries
         );
 
-        $controller = new WebhookController($verifier, $dedupStore);
+        $apiKey = trim((string) $settings->get(Module::SETTING_API_KEY, ''));
+        $controller = new WebhookController($verifier, $dedupStore, null, $apiKey);
         if ($services->has('EventManager')) {
             $eventManager = $services->get('EventManager');
             if (is_object($eventManager)) {
